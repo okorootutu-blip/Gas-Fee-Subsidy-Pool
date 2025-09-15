@@ -15,6 +15,9 @@
 (define-data-var total-users uint u0)
 (define-data-var total-subsidies-paid uint u0)
 
+(define-data-var analytics-enabled bool true)
+(define-data-var ranking-update-interval uint u1008)
+
 (define-map registered-users principal {
   registration-block: uint,
   last-subsidy-block: uint,
@@ -190,5 +193,107 @@
     (try! (stx-transfer? amount tx-sender (as-contract tx-sender)))
     (var-set pool-balance (+ (var-get pool-balance) amount))
     (ok amount)
+  )
+)
+
+
+
+(define-map user-analytics principal {
+  subsidy-count: uint,
+  total-amount-received: uint,
+  avg-time-between-requests: uint,
+  efficiency-score: uint,
+  last-score-update: uint,
+  usage-pattern-score: uint
+})
+
+(define-map user-rankings uint principal)
+(define-map ranking-positions principal uint)
+(define-data-var total-ranked-users uint u0)
+
+(define-read-only (get-user-analytics (user principal))
+  (map-get? user-analytics user)
+)
+
+(define-read-only (get-user-ranking (user principal))
+  (map-get? ranking-positions user)
+)
+
+(define-read-only (get-top-users (limit uint))
+  (let ((max-limit (if (> limit u20) u20 limit)))
+    (map get-user-by-rank (generate-sequence u1 max-limit))
+  )
+)
+
+(define-read-only (get-user-by-rank (rank uint))
+  (map-get? user-rankings rank)
+)
+
+(define-read-only (generate-sequence (start uint) (end uint))
+  (if (<= start end)
+    (list start)
+    (list)
+  )
+)
+
+(define-private (calculate-efficiency-score (user principal))
+  (match (map-get? user-analytics user)
+    analytics (let (
+      (subsidy-count (get subsidy-count analytics))
+      (total-received (get total-amount-received analytics))
+      (avg-interval (get avg-time-between-requests analytics))
+    )
+      (if (> subsidy-count u0)
+        (let (
+          (frequency-score (let ((score (/ (* subsidy-count u1000) u50))) (if (> score u100) u100 score)))
+          (amount-score (let ((score (/ total-received u100000))) (if (> score u100) u100 score)))
+          (timing-score (if (> avg-interval u0) 
+            (let ((score (/ u14400 avg-interval))) (if (> score u100) u100 score)) u0))
+        )
+          (/ (+ frequency-score amount-score timing-score) u3)
+        )
+        u0
+      )
+    )
+    u0
+  )
+)
+
+(define-private (update-user-analytics (user principal) (amount uint))
+  (let (
+    (current-analytics (default-to {
+      subsidy-count: u0,
+      total-amount-received: u0,
+      avg-time-between-requests: u0,
+      efficiency-score: u0,
+      last-score-update: stacks-block-height,
+      usage-pattern-score: u0
+    } (map-get? user-analytics user)))
+    (new-count (+ (get subsidy-count current-analytics) u1))
+    (new-total (+ (get total-amount-received current-analytics) amount))
+  )
+    (map-set user-analytics user (merge current-analytics {
+      subsidy-count: new-count,
+      total-amount-received: new-total,
+      efficiency-score: (calculate-efficiency-score user),
+      last-score-update: stacks-block-height
+    }))
+    (update-rankings user)
+  )
+)
+
+(define-private (update-rankings (user principal))
+  (let (
+    (user-score (calculate-efficiency-score user))
+    (current-position (map-get? ranking-positions user))
+  )
+    (if (is-none current-position)
+      (let ((new-rank (+ (var-get total-ranked-users) u1)))
+        (map-set user-rankings new-rank user)
+        (map-set ranking-positions user new-rank)
+        (var-set total-ranked-users new-rank)
+      )
+      true
+    )
   )
 )
