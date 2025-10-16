@@ -297,3 +297,94 @@
     )
   )
 )
+
+(define-constant ERR-RESERVE-VIOLATION (err u107))
+
+(define-data-var reserve-ratio uint u2000)
+(define-data-var minimum-reserve-balance uint u50000000)
+(define-data-var reserve-locked bool false)
+
+(define-map reserve-history uint {
+  timestamp-block: uint,
+  action: (string-ascii 32),
+  old-ratio: uint,
+  new-ratio: uint,
+  triggered-by: principal
+})
+
+(define-data-var reserve-history-index uint u0)
+
+(define-read-only (get-reserve-info)
+  {
+    reserve-ratio: (var-get reserve-ratio),
+    minimum-reserve: (var-get minimum-reserve-balance),
+    is-locked: (var-get reserve-locked),
+    current-reserve: (calculate-required-reserve),
+    available-balance: (get-available-balance)
+  }
+)
+
+(define-read-only (get-available-balance)
+  (let (
+    (total-balance (var-get pool-balance))
+    (required-reserve (calculate-required-reserve))
+  )
+    (if (> total-balance required-reserve)
+      (- total-balance required-reserve)
+      u0
+    )
+  )
+)
+
+(define-read-only (is-reserve-healthy)
+  (let (
+    (current-balance (var-get pool-balance))
+    (required (calculate-required-reserve))
+  )
+    (>= current-balance required)
+  )
+)
+
+(define-private (calculate-required-reserve)
+  (let (
+    (ratio-based (/ (* (var-get pool-balance) (var-get reserve-ratio)) u10000))
+    (minimum (var-get minimum-reserve-balance))
+  )
+    (if (> ratio-based minimum) ratio-based minimum)
+  )
+)
+
+(define-public (set-reserve-parameters (new-ratio uint) (new-minimum uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (asserts! (<= new-ratio u10000) ERR-INVALID-AMOUNT)
+    (asserts! (> new-minimum u0) ERR-INVALID-AMOUNT)
+    (map-set reserve-history (var-get reserve-history-index) {
+      timestamp-block: stacks-block-height,
+      action: "parameter-update",
+      old-ratio: (var-get reserve-ratio),
+      new-ratio: new-ratio,
+      triggered-by: tx-sender
+    })
+    (var-set reserve-history-index (+ (var-get reserve-history-index) u1))
+    (var-set reserve-ratio new-ratio)
+    (var-set minimum-reserve-balance new-minimum)
+    (ok true)
+  )
+)
+
+(define-public (lock-reserve)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (var-set reserve-locked true)
+    (ok true)
+  )
+)
+
+(define-public (unlock-reserve)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (var-set reserve-locked false)
+    (ok true)
+  )
+)
