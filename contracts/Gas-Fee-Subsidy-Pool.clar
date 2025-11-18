@@ -7,6 +7,15 @@
 (define-constant ERR-INVALID-AMOUNT (err u105))
 (define-constant ERR-COOLDOWN-ACTIVE (err u106))
 
+(define-constant ERR-POOL-PAUSED (err u108))
+(define-constant ERR-INVALID-THRESHOLD (err u109))
+
+(define-data-var pool-paused bool false)
+(define-data-var auto-pause-enabled bool true)
+(define-data-var critical-threshold-percentage uint u1000)
+(define-data-var pause-trigger-block uint u0)
+(define-data-var total-pauses-triggered uint u0)
+
 (define-data-var pool-balance uint u0)
 (define-data-var min-subsidy uint u1000000)
 (define-data-var max-subsidy uint u10000000)
@@ -385,6 +394,103 @@
   (begin
     (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
     (var-set reserve-locked false)
+    (ok true)
+  )
+)
+
+
+(define-map pool-health-snapshots uint {
+  snapshot-block: uint,
+  pool-balance: uint,
+  health-percentage: uint,
+  was-paused: bool,
+  active-users: uint
+})
+
+(define-data-var health-snapshot-index uint u0)
+
+(define-read-only (get-pool-health-status)
+  {
+    is-paused: (var-get pool-paused),
+    auto-pause-enabled: (var-get auto-pause-enabled),
+    current-balance: (var-get pool-balance),
+    health-percentage: (calculate-health-percentage),
+    critical-threshold: (var-get critical-threshold-percentage),
+    is-operational: (is-pool-operational),
+    pause-trigger-block: (var-get pause-trigger-block),
+    total-pauses: (var-get total-pauses-triggered)
+  }
+)
+
+(define-read-only (is-pool-operational)
+  (not (var-get pool-paused))
+)
+
+(define-read-only (get-pause-history (index uint))
+  (map-get? pool-health-snapshots index)
+)
+
+(define-private (calculate-health-percentage)
+  (let (
+    (current-balance (var-get pool-balance))
+    (total-distributed (var-get total-subsidies-paid))
+    (total-funded (+ current-balance total-distributed))
+  )
+    (if (> total-funded u0)
+      (/ (* current-balance u10000) total-funded)
+      u10000
+    )
+  )
+)
+
+(define-private (check-and-update-pool-health)
+  (let (
+    (health-pct (calculate-health-percentage))
+    (threshold (var-get critical-threshold-percentage))
+    (auto-pause (var-get auto-pause-enabled))
+  )
+    (if (and auto-pause (< health-pct threshold) (not (var-get pool-paused)))
+      (begin
+        (var-set pool-paused true)
+        (var-set pause-trigger-block stacks-block-height)
+        (var-set total-pauses-triggered (+ (var-get total-pauses-triggered) u1))
+        (map-set pool-health-snapshots (var-get health-snapshot-index) {
+          snapshot-block: stacks-block-height,
+          pool-balance: (var-get pool-balance),
+          health-percentage: health-pct,
+          was-paused: true,
+          active-users: (var-get total-users)
+        })
+        (var-set health-snapshot-index (+ (var-get health-snapshot-index) u1))
+        false
+      )
+      true
+    )
+  )
+)
+
+(define-public (toggle-auto-pause (enabled bool))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (var-set auto-pause-enabled enabled)
+    (ok enabled)
+  )
+)
+
+(define-public (set-critical-threshold (percentage uint))
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (asserts! (<= percentage u10000) ERR-INVALID-THRESHOLD)
+    (asserts! (> percentage u0) ERR-INVALID-THRESHOLD)
+    (var-set critical-threshold-percentage percentage)
+    (ok percentage)
+  )
+)
+
+(define-public (manual-resume-pool)
+  (begin
+    (asserts! (is-eq tx-sender CONTRACT-OWNER) ERR-OWNER-ONLY)
+    (var-set pool-paused false)
     (ok true)
   )
 )
